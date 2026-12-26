@@ -1,0 +1,83 @@
+# Comment "@claude review" on a pull request to get a review from Claude Opus.
+# Needs one repository secret: ANTHROPIC_API_KEY.
+name: Claude review
+on:
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  review:
+    # chlmz is also the account that Codex comments as.
+    if: >-
+      github.event.issue.pull_request &&
+      github.event.issue.state == 'open' &&
+      github.event.comment.user.login == 'chlmz' &&
+      startsWith(github.event.comment.body, '@claude review')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read # Cannot push or merge.
+      pull-requests: write # To post the review.
+    env:
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.issue.number }}
+    steps:
+      - name: Show that the request was seen
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMENT: ${{ github.event.comment.id }}
+        run: gh api "repos/$REPO/issues/comments/$COMMENT/reactions" -f content=eyes --silent
+
+      - name: Find the pull request and refuse forks
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUEST: ${{ github.event.comment.body }}
+        run: |
+          printf '%s\n' "$REQUEST" > "$RUNNER_TEMP/request.md"
+          gh api "repos/$REPO/pulls/$PR" > "$RUNNER_TEMP/pr.json"
+          test "$(jq -r .head.repo.full_name "$RUNNER_TEMP/pr.json")" = "$REPO"
+          jq -r '"head=\(.head.sha)", "base=\(.base.sha)"' "$RUNNER_TEMP/pr.json" >> "$GITHUB_OUTPUT"
+
+      # The reviewer comes from the default branch, never from the pull request.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          path: reviewer
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ steps.pr.outputs.head }}
+          path: pr-head
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install the Anthropic SDK
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --only-binary :all: \
+            -r reviewer/.github/claude-review/requirements.txt
+
+      - name: Review
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          # Not a secret. Needed because the key is for the whole Console organization.
+          ANTHROPIC_WORKSPACE_ID: wrkspc_01UYsuD3asz6CHq6NiP7EHWS
+          BASE: ${{ steps.pr.outputs.base }}
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" -I reviewer/.github/claude-review/review.py \
+            pr-head "$BASE" "$RUNNER_TEMP/pr.json" "$RUNNER_TEMP/request.md" "$RUNNER_TEMP/body.md"
+
+      - name: Post the review, or why there is none
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ ! -s "$RUNNER_TEMP/body.md" ]; then
+            echo "## Revisão do Claude: não foi feita" > "$RUNNER_TEMP/body.md"
+          fi
+          printf ' · [execução](%s)\n' "$RUN_URL" >> "$RUNNER_TEMP/body.md"
+          gh api "repos/$REPO/pulls/$PR/reviews" -f event=COMMENT -F "body=@$RUNNER_TEMP/body.md" --silent
