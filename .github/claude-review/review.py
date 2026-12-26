@@ -82,7 +82,8 @@ def redact(text):
 
 
 def cut_embedded(text):
-    return EMBEDDED.sub("[embedded file left out]\n", text)
+    # The line breaks stay, so that the line numbers sent are those of the file.
+    return EMBEDDED.sub(lambda m: "[embedded file left out]" + "\n" * m[0].count("\n"), text)
 
 
 def git(repo, *args):
