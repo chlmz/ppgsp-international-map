@@ -74,10 +74,13 @@ jobs:
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
+          HEAD: ${{ steps.pr.outputs.head }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           if [ ! -s "$RUNNER_TEMP/body.md" ]; then
             echo "## Revisão do Claude: não foi feita" > "$RUNNER_TEMP/body.md"
           fi
           printf ' · [execução](%s)\n' "$RUN_URL" >> "$RUNNER_TEMP/body.md"
-          gh api "repos/$REPO/pulls/$PR/reviews" -f event=COMMENT -F "body=@$RUNNER_TEMP/body.md" --silent
+          post() { gh api "repos/$REPO/pulls/$PR/reviews" -f event=COMMENT -F "body=@$RUNNER_TEMP/body.md" --silent "$@"; }
+          # Tied to the commit that was read. That fails if there is none, or if it left the pull request.
+          post -f "commit_id=$HEAD" || post

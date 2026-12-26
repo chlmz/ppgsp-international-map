@@ -5,7 +5,7 @@
 CHECKOUT is a clone at the pull request head. Its code is read as text and never run.
 Claude gets no tools: one request goes out, one report comes back.
 
-Data and media files are never sent. The review stops, and nothing is sent, if the pull
+Data and media files are never sent, and media embedded in a text file is cut out of it. The review stops, and nothing is sent, if the pull
 request adds or changes one, or if its diff, description or request matches a pattern for
 participant data or credentials. A file that matches only outside the diff is left out.
 The patterns cannot recognise a name or a clinical detail in free text.
@@ -35,15 +35,21 @@ DATA_FILE = re.compile(
 ASSET = re.compile(r"\.(mp4|mov|wav|mp3|m4a|jpe?g|png)$", re.I)
 PATTERNS = {
     "CPF": re.compile(r"\b\d{3}\.\d{3}\.\d{3}-\d{2}\b"),
-    "CNS": re.compile(r"\b[1-2]\d{10}00[01]\d\b|\b[789]\d{14}\b"),
+    "CNS": re.compile(r"(?<![\w.])(?:[12]\d{10}00[01]\d|[789]\d{14})(?!\w)"),
     "telefone": re.compile(r"\(\d{2}\)\s?9?\d{4}-\d{4}\b"),
     "credencial": re.compile(
         r"-----BEGIN [A-Z ]*PRIVATE KEY|sk-ant-[\w-]{10,}|github_pat_\w{20,}|"
         r"\bgh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}"
     ),
 }
+# The separators include line breaks, because JSON can put the value on the next line, and "+"
+# and "-", which start a line of a diff.
 PARTICIPANT = re.compile(
-    r"(?i:participant\w*[\"' :=_-]{1,4}(?:ID)?)(\d{6})(?!\d)|(?<![A-Za-z0-9])(?:ID|id)[_-]?(\d{6})(?!\d)"
+    r"(?i:participant\w*[\s\"':=_+\[-]{1,60}(?:ID)?)(\d{4,8})(?!\d)|(?<![A-Za-z0-9])(?:ID|id)[_-]?(\d{4,8})(?!\d)"
+)
+# A file written as base64, in one run or in lines, as in a data: URL of an HTML page.
+EMBEDDED = re.compile(
+    r"(?:[A-Za-z0-9+/_-]|\\/){1000,}+={0,2}|(?:^[^\w\n]{0,6}+[A-Za-z0-9+/]{60,}+[^\w\n]{0,8}+\n){12,}+", re.M
 )
 EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
 
@@ -75,6 +81,10 @@ def redact(text):
     return re.sub(r"<(?=\s*/?\s*(?:img|picture|source|video|audio|svg)\b)", "<\u200b", text, flags=re.I)
 
 
+def cut_embedded(text):
+    return EMBEDDED.sub("[embedded file left out]\n", text)
+
+
 def git(repo, *args):
     run = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, check=True)
     return run.stdout.decode("utf-8", errors="replace")
@@ -102,7 +112,9 @@ def build(repo, base, pr, request, assets=()):
 
     # Data files are left out of the diff. A deleted one is only counted.
     paths = [f":(top,exclude,literal){name}" for name in data]
-    diff = git(repo, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", f"{base}...HEAD", "--", ":/", *paths)
+    diff = cut_embedded(
+        git(repo, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", f"{base}...HEAD", "--", ":/", *paths)
+    )
 
     files, unreadable = {}, 0
     for name in filter(None, git(repo, "ls-files", "-z").split("\0")):
@@ -110,7 +122,7 @@ def build(repo, base, pr, request, assets=()):
         if text is None:
             unreadable += 1
         else:
-            files[name] = text
+            files[name] = cut_embedded(text)
 
     # The tag is random, so text in the pull request cannot close it.
     tag = f"material-{secrets.token_hex(8)}"
